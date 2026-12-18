@@ -59,9 +59,13 @@ class HttpLoader extends Loader {
 try {
     $uri = $_SERVER['REQUEST_URI']; $parts = parse_url($uri); parse_str($parts['query'] ?? '', $get);
     $path = ltrim($parts['path'] ?? '/', '/'); if ($path !== '' && $path !== 'index.php') $get['_route_'] = rawurldecode($path);
+    $fixture = $_SERVER['HTTP_X_FIXTURE'] ?? '';
+    $mapProbe = in_array($fixture, ['sitemap-rewrite', 'sitemap-stock-rule', 'sitemap-third-party-rule'], true);
+    if ($fixture === 'sitemap-stock-rule') { unset($get['_route_']); $get['route'] = 'extension/feed/google_sitemap'; }
+    // A web server rule that sends sitemap.xml to a third-party feed
+    if ($fixture === 'sitemap-third-party-rule') { unset($get['_route_']); $get['route'] = 'extension/feed/yandex_sitemap'; }
     [$r, $c] = boot(['get' => $get, 'server' => $_SERVER]);
     $db = new HttpDB(); foreach (get_object_vars($r->get('db')) as $k => $v) $db->$k = $v;
-    $fixture = $_SERVER['HTTP_X_FIXTURE'] ?? '';
     if ($fixture === 'no-main') $db->main[1] = [];
     if ($fixture === 'no-keyword') unset($db->seo[0]);
     if ($fixture === 'no-category-keyword') unset($db->seo[2]);
@@ -76,6 +80,26 @@ try {
     try {
         $c->index(); $startup = $model->calls;
         if (($r->get('request')->get['route'] ?? null) === 'product/product') { $entered++; (new ControllerProductProduct($r))->index(); }
+        elseif ($mapProbe) {
+            $route = $r->get('request')->get['route'] ?? '';
+            header('X-Map-Route: ' . $route);
+            if ($route === 'error/not_found') {
+                require $OC . 'catalog/controller/error/not_found.php';
+                (new ControllerErrorNotFound($r))->index(); // actual stock status header and template dispatch
+            } elseif ($route === 'extension/feed/google_sitemap') {
+                require $OC . 'catalog/controller/extension/feed/google_sitemap.php';
+                $empty = new class {
+                    public function getProducts() { return []; }
+                    public function getCategories($id) { return []; }
+                    public function getManufacturers() { return []; }
+                    public function getInformations() { return []; }
+                };
+                foreach (['product', 'category', 'manufacturer', 'information'] as $name) $r->set('model_catalog_' . $name, $empty);
+                (new ControllerExtensionFeedGoogleSitemap($r))->index(); // actual stock XML for an empty catalog
+            }
+            // A third-party ML implementation is not part of stock OpenCart; verify its dispatch only.
+            elseif ($route === 'extension/feed/yandex_sitemap') { header('Content-Type: application/xml'); echo '<urlset third-party/>'; }
+        }
         elseif (($r->get('request')->get['route'] ?? null) === 'error/not_found') { http_response_code(404); }
     } catch (Redirect $e) { $startup = $model->calls; header('Location: ' . $e->url, true, $e->status); }
     header('X-Startup-Product-Calls: ' . $startup); header('X-Card-Entered: ' . $entered);

@@ -57,12 +57,94 @@ $x = req('/moto/?page=-1'); check('page=-1 -> 301', $x['redirect'] ?? $x, 'http:
 $x = req('/moto/?page=2'); check('page=2 stays', $x['route'] ?? $x, 'product/category');
 $x = req('/foo.html'); check('keyword of store 1 in store 0 -> 404 (multistore)', $x['route'] ?? $x, 'error/not_found');
 $x = req('/shina.html', 'GET', ['config_seo_url_include_path' => 0]); check('keyword of other language: found, 301 to current language', $x, ['redirect' => 'http://shop.test/tyre.html', 'status' => 301]);
-$x = req('/sitemap.xml'); check('sitemap via _route_ (F15)', $x['res'] ?? $x, 'extension/feed/google_sitemap');
+$x = req('/sitemap.xml', 'GET', ['feed_google_sitemap_status' => 1]); check('enabled Google sitemap via _route_ (F15)', $x['res'] ?? $x, 'extension/feed/google_sitemap');
 $x = req('/sitemap.xml', 'GET', ['feed_sitemap_ml_status' => 1]); check('sitemap_ml via _route_', $x['res'] ?? $x, 'extension/feed/sitemap_ml');
 $x = req('/index.php?route=extension/feed/google_base'); check('feed: no 301', $x['route'] ?? $x, 'extension/feed/google_base');
 $x = req('/tyre.html', 'GET', ['config_seo_url_include_path' => 0]); check('duplicate keyword opens first product', $x['get']['product_id'] ?? $x, '1');
 $x = req('/'); check('home', $x['route'] ?? $x, 'common/home');
 $x = req('/?tracking=a%26b%3Dc'); check('home tracking no 301', $x['route'] ?? $x, 'common/home');
+
+echo "\n-- 1.8.1: listings, feeds and HTTPS fallback\n";
+foreach ([
+    ['product/category', 'path=10', '/moto/', '?'],
+    ['product/manufacturer/info', 'manufacturer_id=5', '/heidenau.html', '?'],
+    ['product/search', 'search=tyre', '/search/?search=tyre', '&'],
+    ['product/special', '', '/index.php?route=product/special', '&'],
+] as [$listing, $args, $url, $sep]) {
+    $extras = 'filter=4%2C5&sort=p.price&utm_source=a%26b';
+    $target = 'http://shop.test' . $url . $sep . $extras;
+    check("$listing link omits page=1, keeps filters", html_entity_decode(link_($listing, ($args !== '' ? $args . '&' : '') . 'page=1&' . $extras)), $target);
+    foreach (['GET', 'HEAD'] as $method) {
+        $x = req($url . $sep . 'page=1&' . $extras, $method);
+        check("$method $listing first page: exactly one 301 to absolute target", $x, ['redirect' => $target, 'status' => 301]);
+        $x = req($url . $sep . $extras, $method);
+        check("$method $listing target: no second redirect", $x['route'] ?? $x, $listing);
+        $x = req($url . $sep . 'page=2&' . $extras, $method);
+        check("$method $listing second page intact", [$x['route'] ?? $x, $x['get']['page'] ?? null], [$listing, '2']);
+    }
+    foreach ([['GET', ['HTTP_X_REQUESTED_WITH' => 'XMLHttpRequest']], ['POST', []]] as [$method, $headers]) {
+        $x = req($url . $sep . 'page=1', $method, [], $headers);
+        check("$listing no redirect/mutation for $method AJAX=" . (int)!!$headers, [$x['route'] ?? $x, $x['get']['page'] ?? null], [$listing, '1']);
+    }
+}
+$x = req('/contact/?page=1');
+check('no special treatment on unrelated controller', [$x['route'] ?? $x, $x['get']['page'] ?? null], ['information/contact', '1']);
+$x = req('/moto/?page%5Bx%5D=1');
+check('no special treatment for an array', $x['get']['page'] ?? $x, ['x' => '1']);
+$x = req('/index.php?route=product/category&path=10&page=1');
+check('plain route and first page normalize in one hop', $x, ['redirect' => 'http://shop.test/moto/', 'status' => 301]);
+
+$secure = ['config_url' => 'https://shop.test/', 'config_ssl' => ''];
+foreach (['GET', 'HEAD'] as $method) {
+    foreach (['/' => 'common/home', '/contact/' => 'information/contact', '/moto/' => 'product/category'] as $uri => $route) {
+        $x = req($uri, $method, $secure, ['HTTPS' => 'on']);
+        check("HTTPS fallback $method: $uri stays", $x['route'] ?? $x, $route);
+    }
+    $x = req('/index.php?route=product/category&path=10&page=1', $method, $secure, ['HTTPS' => 'on']);
+    check("HTTPS fallback $method: old category absolute", $x, ['redirect' => 'https://shop.test/moto/', 'status' => 301]);
+}
+foreach ([[0,0,'error/not_found'],[1,0,'extension/feed/google_sitemap'],[0,1,'extension/feed/sitemap_ml'],[1,1,'extension/feed/sitemap_ml']] as [$g,$ml,$expected]) {
+    $cfg = ['feed_google_sitemap_status' => $g, 'feed_sitemap_ml_status' => $ml];
+    $x = req('/sitemap.xml', 'GET', $cfg);
+    check("map via _route_ g=$g ml=$ml", [$x['route'] ?? $x, $x['res'] ?? null], [$expected, $expected]);
+    // Simulate both a plain front controller and stock Apache .htaccess (no _route_).
+    foreach ([[], ['route' => 'extension/feed/google_sitemap']] as $incoming) {
+        foreach (['/' => '/sitemap.xml','/shop/' => '/shop/sitemap.xml?lang=ru'] as $dir => $uri) {
+            [$r,$c] = boot(['get'=>$incoming,'config'=>$cfg + ['config_url'=>'https://shop.test' . $dir,'config_ssl'=>''],'server'=>['REQUEST_URI'=>$uri,'HTTPS'=>'on']]);
+            $c->index();
+            check("map without _route_ $uri incoming=" . (int)!!$incoming . " g=$g ml=$ml", $r->get('request')->get['route'] ?? null, $expected);
+        }
+    }
+    $x = req('/index.php?route=extension/feed/google_sitemap', 'GET', $cfg);
+    check("direct Google route not remapped g=$g ml=$ml", $x['route'] ?? $x, 'extension/feed/google_sitemap');
+    $x = req('/index.php?route=extension/feed/sitemap_ml', 'GET', $cfg);
+    check("direct ML route not remapped g=$g ml=$ml", $x['route'] ?? $x, 'extension/feed/sitemap_ml');
+}
+
+echo "\n-- 1.8.1: a web server rule that sends sitemap.xml to another feed\n";
+// The rule has set a route of a third-party map and no _route_: the route is kept, without a redirect, whatever the stock feeds are
+foreach (['extension/feed/yandex_sitemap', 'extension/module/oc_box_sitemap', 'extension/feed/sitemap_ml'] as $feed) {
+    foreach ([[0,0],[1,0],[0,1],[1,1]] as [$g,$ml]) {
+        foreach ([['http://shop.test/', '/sitemap.xml', 0], ['http://shop.test/', '/sitemap.xml?lang=ru&utm_source=a%26b', 0],
+                  ['https://shop.test/shop/', '/shop/sitemap.xml', 1], ['https://shop.test/shop/', '/shop/sitemap.xml?lang=ru', 1]] as [$store, $uri, $https]) {
+            foreach (['GET', 'HEAD'] as $method) {
+                $server = ['REQUEST_URI' => $uri, 'REQUEST_METHOD' => $method] + ($https ? ['HTTPS' => 'on'] : []);
+                [$r, $c] = boot(['get' => ['route' => $feed], 'config' => ['feed_google_sitemap_status' => $g, 'feed_sitemap_ml_status' => $ml, 'config_url' => $store, 'config_ssl' => ''], 'server' => $server]);
+                try { $c->index(); $got = $r->get('request')->get['route'] ?? null; } catch (Redirect $e) { $got = 'redirect ' . $e->status . ' ' . $e->url; }
+                check("third-party map $feed kept: $method $uri g=$g ml=$ml", $got, $feed);
+            }
+        }
+    }
+}
+// The stock rule still chooses, and gives 404 when both stock feeds are off, at the root, with a query string and in a directory
+foreach ([['http://shop.test/', '/sitemap.xml'], ['http://shop.test/', '/sitemap.xml?lang=ru'], ['http://shop.test/shop/', '/shop/sitemap.xml?lang=ru']] as [$store, $uri]) {
+    [$r, $c] = boot(['get' => ['route' => 'extension/feed/google_sitemap'], 'config' => ['feed_google_sitemap_status' => 0, 'feed_sitemap_ml_status' => 0, 'config_url' => $store], 'server' => ['REQUEST_URI' => $uri]]);
+    $c->index();
+    check("stock rule, both feeds off: 404 at $uri", $r->get('request')->get['route'] ?? null, 'error/not_found');
+}
+// Another path keeps the usual handling: a third-party route on its own address is not a map
+$x = req('/index.php?route=extension/feed/yandex_sitemap&x=1');
+check('third-party feed on index.php: not taken for the map', $x['route'] ?? $x, 'extension/feed/yandex_sitemap');
 
 echo "\n-- 1.6.2 F02: route address goes through validate()\n";
 $x = req('/product/search?search=tyre'); check('route address keeps params in 301', $x, ['redirect' => 'http://shop.test/search/?search=tyre', 'status' => 301]);

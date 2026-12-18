@@ -2,7 +2,7 @@
 
 SEO Pro is an OCMOD extension for OpenCart 3.0.5.1. It replaces the storefront startup router `startup/seo_url` with its own router, `extension/startup/seo_pro`, which builds and decodes SEO URLs (keyword addresses) from the records of Design → SEO URL.
 
-[Download `seo_pro_oc3.ocmod.zip`](https://github.com/sh1sh1n/seo_pro/raw/main/seo_pro_oc3.ocmod.zip) (version 1.8). The archive is built from [`seo_pro_oc3.ocmod/`](seo_pro_oc3.ocmod): `install.xml` and `upload/` are at the root of the zip.
+[Download `seo_pro_oc3.ocmod.zip`](https://github.com/sh1sh1n/seo_pro/raw/main/seo_pro_oc3.ocmod.zip) (version 1.8.1). The archive is built from [`seo_pro_oc3.ocmod/`](seo_pro_oc3.ocmod): `install.xml` and `upload/` are at the root of the zip.
 
 ## Installation
 1. Back up the files and the database.
@@ -64,9 +64,11 @@ On the first request after Refresh (admin or storefront) the module checks the d
 - A route that has its own keyword gets that keyword in links. A request to `index.php?route=...` of such a route is redirected to the keyword with its parameters.
 - Category paths in category links come from `category_path` and are cached. If they are wrong, press Repair in Catalog → Categories.
 - An address or a route sent as an array (`/index.php?route[]=x`, `/index.php?_route_[]=x`) answers 404.
-- `/sitemap.xml` opens `extension/feed/sitemap_ml` when that feed is enabled, otherwise `extension/feed/google_sitemap`, with or without a rewrite rule for it.
+- `/sitemap.xml` opens `extension/feed/sitemap_ml` when that feed is enabled, otherwise the enabled stock `extension/feed/google_sitemap`. If both feeds are disabled the storefront returns its normal 404. This applies to requests handled by SEO Pro, including the stock Apache sitemap rule. A web server rule that sends `sitemap.xml` to another route (a third-party feed) keeps that route, without a redirect. Explicit feed URLs are not remapped, and XML served directly by the web server is unaffected.
 
 ### Redirects
+- In a shop with an HTTPS `config_url` and an empty `config_ssl`, links and redirect comparisons use `config_url`, including its deployment directory.
+- For category, manufacturer product list, search and specials, the exact `page=1` parameter is omitted in links. Existing first-page URLs redirect once to the same list without it (GET/HEAD, except AJAX). Other parameters and page 2 or higher are preserved.
 - A GET or HEAD request whose address differs from the canonical address of the page gets a 301 to it.
 - No redirect is sent for other methods, for requests with `X-Requested-With: XMLHttpRequest`, under the CLI SAPI, or for the feeds `extension/feed/google_sitemap`, `extension/feed/google_base` and `extension/feed/sitemap_ml`.
 - Product pages are the exception for AJAX: a GET or HEAD request of an outdated product address, XHR included, gets one 301 to the current address. Before it the module checks that the product exists, that a sent `manufacturer_id` is the product's manufacturer and that a sent `path` is a valid category chain; otherwise the request answers 404.
@@ -113,6 +115,7 @@ Import tools that write directly to the database do not clear the module caches.
 - HTML H1 and descriptions are not added to the records of other extensions (for example blogs).
 
 ## Upgrading
+- To 1.8.1 from 1.8: install the new archive, press Refresh and reset OPcache when `opcache.validate_timestamps=0`. The schema version stays `1.7`, no migration runs and no settings are added. First-page addresses of category, manufacturer, search and specials lists with `page=1` now redirect once to the address without it; a CDN or a browser may keep this 301 after a rollback.
 - To 1.8 from 1.7.x: install the new archive, press Refresh and reset OPcache when `opcache.validate_timestamps=0`. The schema version stays `1.7`, so no migration runs. Cached keyword maps of older versions, including the single-key map of earlier 1.8 builds, are rebuilt by the first request.
 - From 1.6: the old file `catalog/controller/startup/seo_pro.php` is no longer used and can be deleted.
 - Shops with records of other extensions in `seo_url` change their addresses with 1.8 when the core router is modified to read those records: see [Records of other extensions](#records-of-other-extensions). Run `tests/audit_seo_url.php` before the upgrade to list them.

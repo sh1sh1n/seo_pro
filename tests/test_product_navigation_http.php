@@ -267,6 +267,7 @@ try {
     $entryDefault = [null, false, false];
     $r1 = [
         'empty config_ssl under HTTPS' => [['https' => true, 'config' => ['config_ssl' => '']], '', 'http://shop.test/'],
+        'HTTPS store with empty config_ssl' => [['https' => true, 'config' => ['config_url' => 'https://shop.test/', 'config_ssl' => '']], '', 'https://shop.test/'],
         'ordinary HTTPS' => [['https' => true], '', 'https://shop.test/'],
         'deployment subdirectory /shop/' => [['config' => ['config_url' => 'http://shop.test/shop/', 'config_ssl' => 'https://shop.test/shop/'], 'strip' => 'shop/'], '/shop', 'http://shop.test/shop/'],
         'SEO Pro then deterministic prefix rewriter (simulated incoming routing)' => [['rewriters' => ['prefix'], 'strip' => 'en/'], '/en', 'http://shop.test/en/'],
@@ -304,6 +305,45 @@ try {
                 httpCheck("R1 $label $case $method: not found before any redirect", [$x['status'], isset($x['location'])], [404, false]);
             }
         }
+    }
+
+    // The canonical product is short, the deployed config_url has a subdirectory, and no SSL URL was supplied.
+    $shortNav = ['https' => true, 'strip' => 'shop/', 'config' => ['config_url' => 'https://shop.test/shop/', 'config_ssl' => '', 'config_seo_url_include_path' => 0]];
+    foreach (['GET','HEAD'] as $method) {
+        $extras = '?option_id=7&utm_source=a%26b';
+        $x = navRequest($base, '/shop/index.php?route=product/product&product_id=1&' . substr($extras, 1), $method, $shortNav);
+        httpCheck("empty SSL $method legacy product, absolute short target", [$x['status'], $x['location'] ?? null], [301, 'https://shop.test/shop/tyre.html' . $extras]);
+        $y = navRequest($base, '/shop/tyre.html' . $extras, $method, $shortNav);
+        httpCheck("empty SSL $method short product stable", [$y['status'], $y['location'] ?? null, $y['x-card-entered'] ?? null], [200, null, '1']);
+        if ($method === 'GET') httpCheck('short product HTML canonical absolute', strpos($y['body'], '<link rel="canonical" href="https://shop.test/shop/tyre.html">') !== false, true);
+    }
+
+    foreach (['sitemap-rewrite','sitemap-stock-rule'] as $entry) foreach (['GET','HEAD'] as $method) {
+        foreach ([[0,0,404,'error/not_found'],[1,0,200,'extension/feed/google_sitemap'],[0,1,200,'extension/feed/sitemap_ml'],[1,1,200,'extension/feed/sitemap_ml']] as [$g,$ml,$status,$route]) {
+            $nav = ['https' => true, 'config' => ['feed_google_sitemap_status'=>$g,'feed_sitemap_ml_status'=>$ml]];
+            $x = navRequest($base, '/sitemap.xml?lang=ru', $method, $nav, false, $entry);
+            $label = "$entry $method Google=$g ML=$ml";
+            httpCheck("$label: dispatch/status, no redirect or warning", [$x['x-map-route'] ?? null,$x['status'],isset($x['location']),$x['x-notices'] ?? null], [$route,$status,false,'0']);
+            if ($method === 'HEAD') httpCheck("$label: empty HEAD body", $x['body'], '');
+            elseif ($route === 'extension/feed/google_sitemap') httpCheck("$label: actual stock XML", [strpos($x['content-type'] ?? '', 'application/xml') === 0, strpos($x['body'], '<urlset ') !== false], [true,true]);
+            elseif ($route === 'error/not_found') httpCheck("$label: stock error controller rendered a body", $x['body'] !== '', true);
+        }
+    }
+
+    // 1.8.1: a web server rule that sends sitemap.xml to a third-party feed keeps it: 200, no Location, at the root,
+    // with a query string and in a deployment directory, whatever the stock feeds are
+    foreach ([['/sitemap.xml', []], ['/sitemap.xml?lang=ru&utm_source=a%26b', []], ['/shop/sitemap.xml?lang=ru', ['config_url' => 'https://shop.test/shop/', 'config_ssl' => 'https://shop.test/shop/']]] as [$uri, $store])
+    foreach (['GET','HEAD'] as $method) foreach ([[0,0],[1,0],[0,1],[1,1]] as [$g,$ml]) {
+        $nav = ['https' => true, 'config' => $store + ['feed_google_sitemap_status'=>$g,'feed_sitemap_ml_status'=>$ml]];
+        $x = navRequest($base, $uri, $method, $nav, false, 'sitemap-third-party-rule');
+        $label = "sitemap-third-party-rule $method $uri Google=$g ML=$ml";
+        httpCheck("$label: route kept, 200, no redirect or warning", [$x['x-map-route'] ?? null,$x['status'],isset($x['location']),$x['x-notices'] ?? null], ['extension/feed/yandex_sitemap',200,false,'0']);
+        if ($method === 'GET') httpCheck("$label: third-party XML", $x['body'], '<urlset third-party/>');
+    }
+    // The stock rule in a deployment directory with both stock feeds off is still the normal 404
+    foreach (['GET','HEAD'] as $method) {
+        $x = navRequest($base, '/shop/sitemap.xml?lang=ru', $method, ['https' => true, 'config' => ['config_url' => 'https://shop.test/shop/', 'config_ssl' => 'https://shop.test/shop/', 'feed_google_sitemap_status'=>0,'feed_sitemap_ml_status'=>0]], false, 'sitemap-stock-rule');
+        httpCheck("sitemap-stock-rule $method /shop/ both feeds off: 404", [$x['x-map-route'] ?? null,$x['status'],isset($x['location'])], ['error/not_found',404,false]);
     }
 
     // R1: one decode of the Request::clean() layer. Literal entity text, escaped names, nested and analytics values survive exactly once

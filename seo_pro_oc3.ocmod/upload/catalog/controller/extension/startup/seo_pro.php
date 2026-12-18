@@ -247,6 +247,9 @@ class ControllerExtensionStartupSeoPro extends Controller {
 
 		$route = $data['route'];
 		unset($data['route']);
+		if (isset($data['page']) && $this->isFirstListingPage($route, $data['page'])) {
+			unset($data['page']);
+		}
 
 		if ($route === 'product/product') {
 			if (!isset($data['product_id']) || !Seo_pro_schema::isId($data['product_id'])) return $link;
@@ -255,7 +258,7 @@ class ControllerExtensionStartupSeoPro extends Controller {
 
 		$this->loadCache();
 
-		$base = ($scheme === 'https') ? $this->config->get('config_ssl') : $this->config->get('config_url');
+		$base = $this->storeBase($scheme === 'https');
 
 		if ($route === 'common/home') {
 			$seo_url = $base;
@@ -683,7 +686,7 @@ class ControllerExtensionStartupSeoPro extends Controller {
 	private function opensRoute($seo_url, $route) {
 		$path = (string)parse_url($seo_url, PHP_URL_PATH);
 
-		$base = (string)parse_url((string)$this->config->get('config_url'), PHP_URL_PATH);
+		$base = (string)parse_url($this->storeBase(parse_url($seo_url, PHP_URL_SCHEME) === 'https'), PHP_URL_PATH);
 
 		if ($base !== '' && strpos($path, $base) === 0) {
 			$path = substr($path, strlen($base));
@@ -1001,7 +1004,7 @@ class ControllerExtensionStartupSeoPro extends Controller {
 		$path = $category && $category['valid'] ? $category['path'] : '';
 		$keywords = $path ? $category['keywords'] : array();
 		$keywords[] = $product['keyword'];
-		$base = $https ? $this->config->get('config_ssl') : $this->config->get('config_url');
+		$base = $this->storeBase($https);
 		$hits = array();
 		if (!in_array(null, $keywords, true) && !in_array('', $keywords, true)) {
 			$hits = $keywords;
@@ -1082,7 +1085,7 @@ class ControllerExtensionStartupSeoPro extends Controller {
 		$https = $this->isHttps();
 		// The base the stock Url selects: config_ssl only for a secure request with a nonempty value, else config_url.
 		// Its origin is taken, REQUEST_URI already carries the subdirectory of the store
-		$base = ($https && $this->config->get('config_ssl')) ? $this->config->get('config_ssl') : $this->config->get('config_url');
+		$base = $this->storeBase($https);
 		$base = preg_match('~^(?:[^/]*/){3}~', (string)$base, $match) ? $match[0] : substr((string)$base, 0, 1);
 		$url = str_replace('&amp;', '&', $base . ltrim($this->request->server['REQUEST_URI'] ?? '', '/'));
 		// The arguments of the link: the parameters of the request with the one layer of Request::clean() removed, once,
@@ -1146,8 +1149,18 @@ class ControllerExtensionStartupSeoPro extends Controller {
 			return;
 		}
 
-		if (ltrim($this->request->server['REQUEST_URI'] ?? '', '/') == 'sitemap.xml') {
-			$this->request->get['route'] = $this->getSitemapRoute();
+		// The stock .htaccess can dispatch sitemap.xml with a route but no _route_.
+		// Match the actual public path (including the store directory), not index.php or other XML maps.
+		$path = explode('?', $this->request->server['REQUEST_URI'] ?? '', 2)[0];
+		if (substr($path, -12) === '/sitemap.xml' &&
+			$path === rtrim((string)parse_url($this->storeBase($this->isHttps()), PHP_URL_PATH), '/') . '/sitemap.xml') {
+			// Only the stock rule (or no route at all) is chosen between ML and Google. A web server rule that has sent
+			// the map to another feed keeps its route, and the public address of the map is not redirected
+			$incoming = $this->request->get['route'] ?? '';
+
+			if ($incoming === '' || $incoming === 'extension/feed/google_sitemap') {
+				$this->request->get['route'] = $this->getSitemapRoute();
+			}
 
 			return;
 		}
@@ -1169,13 +1182,15 @@ class ControllerExtensionStartupSeoPro extends Controller {
 			return;
 		}
 
-		if (isset($this->request->get['page']) && !is_array($this->request->get['page']) && (float)$this->request->get['page'] < 1) {
+		if (isset($this->request->get['page']) && !is_array($this->request->get['page']) && (
+			(float)$this->request->get['page'] < 1 || $this->isFirstListingPage($this->request->get['route'], $this->request->get['page'])
+		)) {
 			unset($this->request->get['page']);
 		}
 
 		$https = $this->isHttps();
 
-		$base = $https ? $this->config->get('config_ssl') : $this->config->get('config_url');
+		$base = $this->storeBase($https);
 		// "https://host/": up to the third slash. A value with fewer slashes keeps its first character, as it always did.
 		$base = preg_match('~^(?:[^/]*/){3}~', $base, $match) ? $match[0] : substr($base, 0, 1);
 
@@ -1223,9 +1238,23 @@ class ControllerExtensionStartupSeoPro extends Controller {
 	private function getSitemapRoute() {
 		if ($this->config->get('feed_sitemap_ml_status')) {
 			return 'extension/feed/sitemap_ml';
-		} else {
+		}
+		if ($this->config->get('feed_google_sitemap_status')) {
 			return 'extension/feed/google_sitemap';
 		}
+		return 'error/not_found';
+	}
+
+	// These stock routes use page=1 for the first set of products. Do not reinterpret
+	// a page parameter belonging to an unrelated controller or third-party extension.
+	private function isFirstListingPage($route, $page): bool {
+		return $page === '1' && in_array($route, array('product/category', 'product/manufacturer/info', 'product/search', 'product/special'), true);
+	}
+
+	// Match OpenCart 3.0.5.1 Url::link(): even an HTTPS-only shop can have an empty SSL URL.
+	private function storeBase($https) {
+		$ssl = $this->config->get('config_ssl');
+		return (string)(($https && $ssl) ? $ssl : $this->config->get('config_url'));
 	}
 
 	private function isRedirectable(): bool {
